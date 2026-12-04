@@ -33,6 +33,8 @@ The name on the left is the label in the message. The text on the right must be 
 
 On the first check of a device, the program saves the newest release and sends no message. If `notify_on_first_run` is `true`, it sends a message. GitHub allows 60 requests per hour from one IP address without a token. The program uses one request for each check.
 
+Sometimes the maintainers replace the files of a release and keep the release name. For example, `2.1.0rc` got new files with `rc03` in their names. If the file name for your device changes, the program sends a message with the old and new file names. The release notes usually stay the same, so the message links to the commits of that period. The link filters by date, so it can include a few commits that are not in the build.
+
 ## Commands
 
 - `python3 notifier.py --list` prints all devices, channels, versions, and the newest GitHub releases.

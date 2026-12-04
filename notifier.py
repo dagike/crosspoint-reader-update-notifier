@@ -14,6 +14,7 @@ import urllib.request
 API_URL = "https://updates.crosspointreader.com/v3/components.json"
 FEED_URL = "https://updates.crosspointreader.com/history.atom"
 SITE_URL = "https://updates.crosspointreader.com"
+REPO_URL = "https://github.com/crosspoint-reader/crosspoint-reader"
 RELEASES_URL = (
     "https://api.github.com/repos/crosspoint-reader/crosspoint-reader/releases"
     "?per_page=10"
@@ -176,11 +177,11 @@ def fetch_releases():
 
 
 def pick_release(releases, key):
-    """Return (release, file name) for the newest release with a matching file."""
+    """Return (release, file) for the newest release with a matching file."""
     for release in sorted(releases, key=lambda r: r["published_at"], reverse=True):
         for asset in release.get("assets", []):
             if key.lower() in asset["name"].lower():
-                return release, asset["name"]
+                return release, asset
     return None, None
 
 
@@ -201,8 +202,30 @@ def send_release(webhook, device, prev, release, asset, include_body):
     return post_webhook(webhook, {"embeds": [embed]})
 
 
+def send_rebuild(webhook, device, release, old_file, asset, since):
+    """Announce new files in a release that kept the same tag."""
+    kind = "release candidate" if release.get("prerelease") else "release"
+    # The release notes stay the same, so link to the commits of that period.
+    query = urllib.parse.urlencode(
+        {"since": since[:10], "until": asset["created_at"][:10]}
+    )
+    branch = urllib.parse.quote(release["target_commitish"])
+    commits = f"{REPO_URL}/commits/{branch}?{query}"
+    embed = {
+        "title": f"Updated CrossPoint {kind}: {device}",
+        "url": release["html_url"],
+        "color": 0x2ECC71,
+        "fields": [
+            {"name": "Old", "value": old_file, "inline": False},
+            {"name": "New", "value": asset["name"], "inline": False},
+            {"name": "Changes", "value": f"[Commits in this period]({commits})"},
+        ],
+    }
+    return post_webhook(webhook, {"embeds": [embed]})
+
+
 def check_releases(cfg, state):
-    """Notify about new GitHub releases. Return True if the state changed."""
+    """Notify about new or rebuilt GitHub releases. Return True if state changed."""
     releases = fetch_releases()
     changed = False
     for device, key in cfg["release_assets"].items():
@@ -211,17 +234,35 @@ def check_releases(cfg, state):
             log(f"Warning: no GitHub release file contains '{key}'.")
             continue
         state_key = f"github:{device}"
-        prev = state.get(state_key, {}).get("version")
+        saved = state.get(state_key, {})
+        prev = saved.get("version")
+        old_file = saved.get("file")
         tag = release["tag_name"]
-        if prev == tag:
+        name = asset["name"]
+        if prev == tag and old_file == name:
             continue
-        if prev is not None or cfg["notify_on_first_run"]:
+        if prev == tag:
+            # State from an older version has no file name, so only save it.
+            if old_file:
+                since = saved.get("file_created") or release["created_at"]
+                if not send_rebuild(
+                    cfg["webhook"], device, release, old_file, asset, since
+                ):
+                    continue
+                log(f"Notified: {device} GitHub rebuild {old_file} -> {name}")
+        elif prev is not None or cfg["notify_on_first_run"]:
             if not send_release(
-                cfg["webhook"], device, prev, release, asset, cfg["include_changelog"]
+                cfg["webhook"], device, prev, release, name, cfg["include_changelog"]
             ):
                 continue
             log(f"Notified: {device} GitHub {prev} -> {tag}")
-        state[state_key] = {"device": device, "channel": "GitHub", "version": tag}
+        state[state_key] = {
+            "device": device,
+            "channel": "GitHub",
+            "version": tag,
+            "file": name,
+            "file_created": asset["created_at"],
+        }
         changed = True
     return changed
 
